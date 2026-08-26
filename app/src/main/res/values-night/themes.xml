@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!--
+        The app's colors are all explicit, full-screen state colors (not
+        theme-driven), so night mode should not change anything. This file
+        just mirrors the base theme to avoid an unwanted system dark restyle.
+    -->
+    <style name="Base.Theme.KollCall" parent="Theme.Material3.Light.NoActionBar">
+        <item name="android:windowBackground">@color/black</item>
+        <item name="android:statusBarColor">@color/black</item>
+        <item name="android:navigationBarColor">@color/black</item>
+    </style>
+</resources>

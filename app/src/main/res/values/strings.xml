@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">KollCall</string>
+
+    <!--
+        This app has exactly one user, a legally blind Hebrew-only speaker.
+        Hebrew is kept as the unqualified default (not values-he) so the app
+        always speaks and displays Hebrew regardless of the device's system
+        language setting.
+    -->
+
+    <!-- Idle screen -->
+    <string name="idle_button_text">לחץ\nודבר</string>
+    <string name="tts_idle_prompt">לחץ על הכפתור ותגיד למי להתקשר</string>
+    <string name="desc_idle_screen">מסך ראשי, לחץ בכל מקום כדי להתחיל להקשיב</string>
+    <string name="desc_idle_button">כפתור לחץ ודבר, הקש כדי להתחיל להקשיב</string>
+
+    <!-- Listening screen -->
+    <string name="listening_text">מקשיב…</string>
+    <string name="tts_listening">מקשיב…</string>
+    <string name="desc_listening_screen">מסך האזנה, האפליקציה מקשיבה עכשיו</string>
+
+    <!-- Timeout -->
+    <string name="tts_timeout">לא שמעתי, נסה שוב</string>
+
+    <!-- Match found -->
+    <string name="match_label">מצאתי:</string>
+    <string name="tts_match_found">מצאתי את %1$s, להתקשר?</string>
+    <string name="desc_match_screen">איש קשר נמצא, אשר או בטל את השיחה</string>
+    <string name="yes_label">כן</string>
+    <string name="no_label">לא</string>
+    <string name="desc_btn_yes">כן, אשר את השיחה</string>
+    <string name="desc_btn_no">לא, בטל</string>
+    <string name="checkmark_symbol">✓</string>
+    <string name="x_symbol">✗</string>
+
+    <!-- Calling / cancelled -->
+    <string name="calling_text">מתקשר…</string>
+    <string name="tts_calling">מתקשר</string>
+    <string name="cancelled_text">בוטל</string>
+    <string name="tts_cancelled">בוטל</string>
+
+    <!-- No match -->
+    <string name="no_match_label">לא מצאתי איש קשר בשם:</string>
+    <string name="tts_no_match">לא מצאתי איש קשר בשם %1$s, נסה שוב</string>
+    <string name="desc_no_match_screen">לא נמצא איש קשר תואם</string>
+
+    <!-- Permissions -->
+    <string name="tts_permissions_needed">האפליקציה חייבת הרשאות מיקרופון, אנשי קשר וטלפון כדי לעבוד. אנא אשר את ההרשאות</string>
+    <string name="tts_no_speech_recognizer">מצטער, אין באפשרות המכשיר לזהות דיבור</string>
+</resources>

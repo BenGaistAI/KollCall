@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Base -->
+    <color name="white">#FFFFFF</color>
+    <color name="black">#000000</color>
+
+    <!-- IDLE screen -->
+    <color name="bg_idle">#000000</color>
+    <color name="button_idle_bg">#FFD700</color>
+    <color name="button_idle_text">#000000</color>
+    <color name="button_idle_border">#FFFFFF</color>
+
+    <!-- LISTENING screen -->
+    <color name="bg_listening">#E00000</color>
+    <color name="pulse_color">#FFFFFF</color>
+
+    <!-- MATCH FOUND / CALLING screen — a distinct dark green so this state
+         stays tellable apart from idle/timeout (both black) by color alone.
+         The yes/no circles are white discs (not colored fills) with a
+         colored ring + icon, so they always pop against the backdrop
+         instead of blending into it the way a green-on-green fill did. -->
+    <color name="bg_match">#007A00</color>
+    <color name="circle_yes_bg">#FFFFFF</color>
+    <color name="circle_yes_accent">#007A00</color>
+    <color name="circle_no_bg">#FFFFFF</color>
+    <color name="circle_no_accent">#CC0000</color>
+
+    <!-- NO MATCH screen — darker than a fully saturated orange so white
+         text keeps a safe contrast margin against it -->
+    <color name="bg_no_match">#B35900</color>
+    <color name="heard_text_bg">#4D000000</color>
+
+    <!-- MESSAGE screen (cancelled / timeout) -->
+    <color name="bg_message">#000000</color>
+</resources>
