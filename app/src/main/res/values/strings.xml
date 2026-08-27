@@ -11,6 +11,9 @@
 
     <!-- Idle screen -->
     <string name="idle_button_text">לחץ\nודבר</string>
+
+    <!-- Home screen widget -->
+    <string name="widget_description">לחץ ודבר - פותח את האפליקציה</string>
     <string name="tts_idle_prompt">לחץ על הכפתור ותגיד למי להתקשר</string>
     <string name="desc_idle_screen">מסך ראשי, לחץ בכל מקום כדי להתחיל להקשיב</string>
     <string name="desc_idle_button">כפתור לחץ ודבר, הקש כדי להתחיל להקשיב</string>
@@ -48,4 +51,15 @@
     <!-- Permissions -->
     <string name="tts_permissions_needed">האפליקציה חייבת הרשאות מיקרופון, אנשי קשר וטלפון כדי לעבוד. אנא אשר את ההרשאות</string>
     <string name="tts_no_speech_recognizer">מצטער, אין באפשרות המכשיר לזהות דיבור</string>
+
+    <!--
+        Diagnostic-only messages (Toasts / debug overlay) for tracking down
+        device-specific failures - not part of the core spoken UX.
+    -->
+    <string name="diag_tts_init_failed">שגיאה: מנוע הדיבור לא אותחל (קוד %1$d)</string>
+    <string name="diag_tts_no_hebrew">שגיאה: מנוע הדיבור %1$s לא תומך בעברית</string>
+    <string name="diag_tts_no_hebrew_anywhere">שגיאה: לא נמצא מנוע דיבור שתומך בעברית במכשיר זה</string>
+    <string name="diag_tts_setlang_failed">שגיאה: הגדרת שפה עברית נכשלה (קוד %1$d)</string>
+    <string name="diag_tts_fallback_google">מנסה לעבור למנוע הדיבור של גוגל</string>
+    <string name="diag_recognizer_unavailable">שגיאה: זיהוי דיבור לא זמין במכשיר זה</string>
 </resources>

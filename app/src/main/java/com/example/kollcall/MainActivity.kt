@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import androidx.core.net.toUri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,9 +17,11 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.example.kollcall.databinding.ActivityMainBinding
@@ -36,6 +39,8 @@ class MainActivity : AppCompatActivity() {
     private var recognitionActive = false
     private var lastPartialText: String? = null
     private var manualStopRequested = false
+    private var startupAnnounced = false
+    private var isBusy = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pulseAnimator: ValueAnimator? = null
@@ -64,26 +69,8 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                val result = tts.setLanguage(Locale.forLanguageTag("he-IL"))
-                if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    Log.w("KollCall", "Hebrew TTS voice data is not available on this device")
-                }
-                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {}
-                    override fun onError(utteranceId: String?) {}
-                    override fun onDone(utteranceId: String?) {
-                        if (utteranceId == null) return
-                        mainHandler.post {
-                            ttsCallbacks.remove(utteranceId)?.invoke()
-                        }
-                    }
-                })
-                ttsReady = true
-                showIdle(announce = true)
-            }
-        }
+        logStartupDiagnostics()
+        initTts()
 
         if (hasAllPermissions()) {
             loadContacts()
@@ -114,6 +101,48 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---------------------------------------------------------------------
+    // Startup diagnostics — logged once per launch so a working phone and a
+    // failing phone's logcat output can be diffed. Pull with:
+    //   adb logcat -s KollCall
+    // ---------------------------------------------------------------------
+
+    private fun logStartupDiagnostics() {
+        Log.i(TAG, "===== KollCall startup diagnostics =====")
+        Log.i(TAG, "Android: SDK ${Build.VERSION.SDK_INT}, release ${Build.VERSION.RELEASE}")
+        Log.i(TAG, "Device: manufacturer=${Build.MANUFACTURER}, brand=${Build.BRAND}, model=${Build.MODEL}")
+        Log.i(TAG, "Google Play Services: ${getPlayServicesInfo()}")
+
+        val recognitionAvailable = SpeechRecognizer.isRecognitionAvailable(this)
+        Log.i(TAG, "SpeechRecognizer.isRecognitionAvailable() = $recognitionAvailable")
+        if (!recognitionAvailable) {
+            Log.e(TAG, "Speech recognition is NOT available on this device")
+            showDiagnosticText(getString(R.string.diag_recognizer_unavailable))
+        }
+        Log.i(TAG, "=========================================")
+    }
+
+    private fun getPlayServicesInfo(): String {
+        val packageName = "com.google.android.gms"
+        return try {
+            val packageInfo = if (Build.VERSION.SDK_INT >= 33) {
+                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            "installed, versionName=${packageInfo.versionName}, versionCode=${PackageInfoCompat.getLongVersionCode(packageInfo)}"
+        } catch (e: PackageManager.NameNotFoundException) {
+            "NOT installed"
+        }
+    }
+
+    /** Visible-on-screen counterpart to a Log.e call, for diagnosing a failure a sighted tester is looking at directly. */
+    private fun showDiagnosticText(message: String) {
+        Log.e(TAG, "Diagnostic shown to user: $message")
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    // ---------------------------------------------------------------------
     // Permissions / contacts
     // ---------------------------------------------------------------------
 
@@ -122,23 +151,137 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
         }
 
-    private fun loadContacts() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS)
-            == PackageManager.PERMISSION_GRANTED
-        ) {
-            contacts = ContactsRepository.loadContacts(this)
+    private fun missingPermissions(): List<String> =
+        requiredPermissions.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
+
+    private fun loadContacts() {
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            Log.w(TAG, "READ_CONTACTS not granted - cannot load contacts")
+            contacts = emptyList()
+            return
+        }
+        contacts = ContactsRepository.loadContacts(this)
+        Log.i(TAG, "Loaded ${contacts.size} contacts")
     }
 
     // ---------------------------------------------------------------------
     // TTS helper
     // ---------------------------------------------------------------------
 
+    private val ttsUtteranceListener = object : UtteranceProgressListener() {
+        override fun onStart(utteranceId: String?) {}
+        override fun onError(utteranceId: String?) {}
+        override fun onDone(utteranceId: String?) {
+            if (utteranceId == null) return
+            mainHandler.post {
+                ttsCallbacks.remove(utteranceId)?.invoke()
+            }
+        }
+    }
+
+    /**
+     * @param enginePackage null = use the device's default TTS engine.
+     * Non-null = request a specific engine (used to fall back to Google's
+     * TTS by package name when the default engine can't do Hebrew).
+     */
+    private fun initTts(enginePackage: String? = null) {
+        val listener = TextToSpeech.OnInitListener { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                onTtsEngineReady()
+            } else {
+                Log.e(TAG, "TextToSpeech failed to initialize (engine=${enginePackage ?: "default"}, status=$status)")
+                showDiagnosticText(getString(R.string.diag_tts_init_failed, status))
+                if (enginePackage == null && tryFallbackToGoogleTts()) {
+                    return@OnInitListener
+                }
+                finishStartupInit()
+            }
+        }
+        tts = if (enginePackage != null) {
+            TextToSpeech(this, listener, enginePackage)
+        } else {
+            TextToSpeech(this, listener)
+        }
+    }
+
+    private fun onTtsEngineReady() {
+        ttsReady = true
+        tts.setOnUtteranceProgressListener(ttsUtteranceListener)
+        val engineName = tts.defaultEngine ?: "unknown"
+        Log.i(TAG, "TextToSpeech ready, engine=$engineName")
+
+        val availability = tts.isLanguageAvailable(Locale.forLanguageTag("he-IL"))
+        Log.i(TAG, "Hebrew availability on $engineName: $availability")
+        if (availability == TextToSpeech.LANG_MISSING_DATA || availability == TextToSpeech.LANG_NOT_SUPPORTED) {
+            Log.e(TAG, "TTS engine $engineName does not support Hebrew (availability=$availability)")
+            showDiagnosticText(getString(R.string.diag_tts_no_hebrew, engineName))
+            ttsReady = false
+            if (tryFallbackToGoogleTts()) return
+            showDiagnosticText(getString(R.string.diag_tts_no_hebrew_anywhere))
+            finishStartupInit()
+            return
+        }
+
+        val result = tts.setLanguage(Locale.forLanguageTag("he-IL"))
+        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+            Log.e(TAG, "setLanguage(he-IL) failed on $engineName, result=$result")
+            showDiagnosticText(getString(R.string.diag_tts_setlang_failed, result))
+        } else {
+            Log.i(TAG, "Hebrew TTS language set OK on $engineName, result=$result")
+        }
+        finishStartupInit()
+    }
+
+    /**
+     * Some manufacturer TTS engines (common on Samsung/Xiaomi/Huawei
+     * devices) don't support Hebrew at all. If Google's TTS is installed,
+     * explicitly request it by package name instead of the OS default.
+     * Returns true if a fallback attempt was started (async).
+     */
+    private fun tryFallbackToGoogleTts(): Boolean {
+        val googlePackage = "com.google.android.tts"
+        if (tts.defaultEngine == googlePackage) {
+            Log.w(TAG, "Already using Google TTS engine - no further fallback available")
+            return false
+        }
+        val engines = try {
+            tts.engines
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to query installed TTS engines", e)
+            emptyList()
+        }
+        Log.i(TAG, "Installed TTS engines: ${engines.joinToString { it.name }}")
+        val installed = engines.any { it.name == googlePackage }
+        if (!installed) {
+            Log.w(TAG, "Google TTS engine ($googlePackage) is not installed - cannot fall back")
+            return false
+        }
+
+        Log.i(TAG, "Falling back to Google TTS engine ($googlePackage)")
+        showDiagnosticText(getString(R.string.diag_tts_fallback_google))
+        ttsReady = false
+        tts.shutdown()
+        initTts(enginePackage = googlePackage)
+        return true
+    }
+
+    /** Runs exactly once per launch, however TTS init resolved (success, failure, or fallback). */
+    private fun finishStartupInit() {
+        if (startupAnnounced) return
+        startupAnnounced = true
+        showIdle(announce = true)
+    }
+
     private fun speak(text: String, utteranceId: String, onDone: (() -> Unit)? = null) {
         if (onDone != null) {
             ttsCallbacks[utteranceId] = onDone
         }
         if (!ttsReady) {
+            Log.w(TAG, "speak() called while TTS not ready (utteranceId=$utteranceId) - text will not be heard")
             // Can't speak yet; still run the follow-up so the flow doesn't stall.
             onDone?.let { mainHandler.post { ttsCallbacks.remove(utteranceId)?.invoke() } }
             return
@@ -151,6 +294,7 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------------
 
     private fun showIdle(announce: Boolean) {
+        isBusy = false
         stopPulse()
         stopListeningRecognizer()
         pendingContact = null
@@ -168,11 +312,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onPressSpeak() {
-        if (!hasAllPermissions()) {
+        // Guards against a queued-tap race: loadContacts() below runs a
+        // synchronous ContentResolver query, which is slow exactly once -
+        // the very first time the Contacts Provider cold-starts on a fresh
+        // launch. If several taps land on the button during that one-time
+        // block, Android queues each completed tap and fires all of them
+        // once the main thread frees up, even though the first one already
+        // moved the screen off idle. Without this guard, each extra queued
+        // tap re-enters showListening() while one is already starting,
+        // which is what caused the "flash to red, then straight back to
+        // idle" glitch - and only on first launch, since later contacts
+        // queries are fast enough that taps can't queue up.
+        if (isBusy) return
+        val missing = missingPermissions()
+        if (missing.isNotEmpty()) {
+            Log.w(TAG, "Missing permissions at time of use: $missing")
             speak(getString(R.string.tts_permissions_needed), "PERMISSIONS")
             permissionLauncher.launch(requiredPermissions)
             return
         }
+        isBusy = true
+        // Re-check/reload every time (not just at launch) in case contacts
+        // changed or the permission was only granted moments ago.
+        loadContacts()
         showListening()
     }
 
@@ -230,7 +392,11 @@ class MainActivity : AppCompatActivity() {
      * real speech is recognized or he taps the screen to stop manually.
      */
     private fun startSpeechRecognition() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+        val recognitionAvailable = SpeechRecognizer.isRecognitionAvailable(this)
+        Log.i(TAG, "SpeechRecognizer.isRecognitionAvailable() = $recognitionAvailable")
+        if (!recognitionAvailable) {
+            Log.e(TAG, "Cannot start listening - no speech recognition service on this device")
+            binding.txtDebugHeard.text = getString(R.string.diag_recognizer_unavailable)
             speak(getString(R.string.tts_no_speech_recognizer), "NO_RECOGNIZER") {
                 showIdle(announce = true)
             }
@@ -253,18 +419,21 @@ class MainActivity : AppCompatActivity() {
             override fun onError(error: Int) {
                 if (!recognitionActive) return
                 recognitionActive = false
+                // Always logged, regardless of whether we're about to retry -
+                // this is the main signal for diagnosing a device where
+                // recognition never seems to start (e.g. every attempt
+                // immediately fails with ERROR_INSUFFICIENT_PERMISSIONS or
+                // ERROR_RECOGNIZER_BUSY would show up here on every retry).
+                Log.e(TAG, "SpeechRecognizer error: ${errorName(error)} (code $error)")
+                binding.txtDebugHeard.text = "שגיאה: " + errorName(error) + " ($error)"
 
                 if (manualStopRequested) {
                     manualStopRequested = false
-                    binding.txtDebugHeard.text = "שגיאה: " + errorName(error)
                     finishWithBestAvailableText(emptyList(), null)
                     return
                 }
 
-                // Not asked to stop - keep listening, no matter what. This
-                // is normal/expected while he hasn't said anything yet, so
-                // don't flash a scary "error" for it.
-                binding.txtDebugHeard.text = "…"
+                // Not asked to stop - keep listening, no matter what.
                 mainHandler.post { startSpeechRecognition() }
             }
 
@@ -402,6 +571,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private companion object {
+        const val TAG = "KollCall"
+
         // Below this confidence, the recognizer itself considers the
         // transcription unreliable - treat it as noise, not a real attempt.
         const val MIN_CONFIDENCE = 0.35f
@@ -492,9 +663,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun placeCall(contact: Contact) {
+        // Checked fresh here (not cached) in case CALL_PHONE was revoked
+        // after launch, e.g. via system settings.
         val hasCallPermission = ContextCompat.checkSelfPermission(
             this, Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
+        if (!hasCallPermission) {
+            Log.w(TAG, "CALL_PHONE not granted at call time - falling back to ACTION_DIAL")
+        }
 
         val action = if (hasCallPermission) Intent.ACTION_CALL else Intent.ACTION_DIAL
         val phoneUri = ("tel:" + contact.phoneNumber).toUri()
@@ -502,6 +678,7 @@ class MainActivity : AppCompatActivity() {
         try {
             startActivity(intent)
         } catch (e: SecurityException) {
+            Log.e(TAG, "ACTION_CALL threw SecurityException, falling back to ACTION_DIAL", e)
             startActivity(Intent(Intent.ACTION_DIAL, phoneUri))
         }
         showIdle(announce = false)
@@ -556,8 +733,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        stopListeningRecognizer()
         unmuteRecognizerBeep()
+        // If backgrounded mid-flow (e.g. while listening), reset to a clean
+        // idle state instead of leaving a stale non-idle screen with a now-
+        // dead recognizer for when he comes back - which would otherwise
+        // also leave isBusy stuck true, blocking the button permanently.
+        showIdle(announce = false)
     }
 
     override fun onDestroy() {
