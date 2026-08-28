@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- Single, portrait-locked Activity is an intentional design choice
+         for this accessibility-focused app (avoids the added complexity
+         of supporting rotation for a single-purpose, single-user tool). -->
+    <issue id="LockedOrientationActivity" severity="ignore" />
+    <issue id="DiscouragedApi" severity="ignore" />
+
+    <!-- android:maxResizeWidth/Height and targetCellWidth/Height are
+         API 31+ widget-sizing attributes, harmlessly ignored pre-31 -
+         intentionally included anyway for a wider size-picker range on
+         launchers that do support them (see press_speak_widget_info.xml). -->
+    <issue id="UnusedAttribute" severity="ignore" />
+
+    <!-- idleSection's own background is intentionally explicit/
+         self-contained rather than relying on the theme's windowBackground
+         happening to also be black - negligible overdraw on a static,
+         infrequently-redrawn full-screen state. -->
+    <issue id="Overdraw" severity="ignore" />
+
+    <!-- The legacy (pre-API 26) launcher icons are deliberately full-bleed
+         squares: those OS versions don't apply their own icon masking, so
+         a square is the correct look there, not a defect. -->
+    <issue id="IconLauncherShape" severity="ignore" />
+
+    <!-- Only fires on the on-screen debug/diagnostic overlay (txtDebugHeard
+         in MainActivity), which is dev-facing testing output, not
+         user-facing production text that needs localization. -->
+    <issue id="SetTextI18n" severity="ignore" />
+</lint>

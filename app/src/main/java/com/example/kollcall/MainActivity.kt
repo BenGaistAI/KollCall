@@ -17,6 +17,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import android.view.View
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,11 +39,21 @@ class MainActivity : AppCompatActivity() {
     private var pendingContact: Contact? = null
     private var recognitionActive = false
     private var lastPartialText: String? = null
+    private var textAtLastGiveUpCheck: String? = null
+    private var emptyAttemptsInARow = 0
     private var manualStopRequested = false
     private var startupAnnounced = false
     private var isBusy = false
 
+    // Separate recognizer/state for the confirm screen's voice כן/לא
+    // listening, kept distinct from the name-listening fields above since
+    // the two flows have different give-up semantics (see startConfirmListening).
+    private var confirmRecognizer: SpeechRecognizer? = null
+    private var confirmRecognitionActive = false
+    private var confirmAttemptWatchdogRunnable: Runnable? = null
+
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var attemptWatchdogRunnable: Runnable? = null
     private var pulseAnimator: ValueAnimator? = null
     private val audioManager by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
     private var mutedAudioStreams: List<Int> = emptyList()
@@ -57,15 +68,18 @@ class MainActivity : AppCompatActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
+        Log.d(TAG, "Permission request result: $results")
         if (results.values.all { it }) {
             loadContacts()
         } else {
+            Log.w(TAG, "Not all permissions granted: ${results.filterValues { !it }.keys}")
             speak(getString(R.string.tts_permissions_needed), "PERMISSIONS")
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Log.d(TAG, "onCreate()")
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
@@ -75,6 +89,7 @@ class MainActivity : AppCompatActivity() {
         if (hasAllPermissions()) {
             loadContacts()
         } else {
+            Log.d(TAG, "Missing permissions at launch, requesting: ${missingPermissions()}")
             permissionLauncher.launch(requiredPermissions)
         }
 
@@ -269,11 +284,27 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    /** Runs exactly once per launch, however TTS init resolved (success, failure, or fallback). */
+    /**
+     * Runs exactly once per launch, however TTS init resolved (success,
+     * failure, or fallback). TTS init is async and can take a noticeable
+     * moment - if he taps the button before it resolves, he correctly
+     * enters Listening, and this callback firing afterward must NOT yank
+     * him back to idle out from under that. This was a real, confirmed bug:
+     * first launch only (since this only ever runs once, gated by
+     * startupAnnounced), timing-dependent on how fast TTS happened to
+     * init relative to the tap - exactly matching "click the button ->
+     * sent back to idle -> works fine every time after."
+     */
     private fun finishStartupInit() {
+        Log.d(TAG, "finishStartupInit() called, startupAnnounced=$startupAnnounced, isBusy=$isBusy")
         if (startupAnnounced) return
         startupAnnounced = true
-        showIdle(announce = true)
+        if (isBusy) {
+            Log.w(TAG, "finishStartupInit(): user already interacting (isBusy=true) - " +
+                "skipping showIdle() so we don't disrupt the in-progress flow")
+            return
+        }
+        showIdle(announce = true, reason = "finishStartupInit")
     }
 
     private fun speak(text: String, utteranceId: String, onDone: (() -> Unit)? = null) {
@@ -293,18 +324,20 @@ class MainActivity : AppCompatActivity() {
     // State: Idle
     // ---------------------------------------------------------------------
 
-    private fun showIdle(announce: Boolean) {
+    private fun showIdle(announce: Boolean, reason: String = "unspecified") {
+        Log.d(TAG, "showIdle(announce=$announce, reason=$reason) - was isBusy=$isBusy")
         isBusy = false
         stopPulse()
         stopListeningRecognizer()
+        stopConfirmListening()
         pendingContact = null
 
-        binding.idleSection.visibility = android.view.View.VISIBLE
-        binding.listeningSection.visibility = android.view.View.GONE
-        binding.matchSection.visibility = android.view.View.GONE
-        binding.noMatchSection.visibility = android.view.View.GONE
-        binding.messageSection.visibility = android.view.View.GONE
-        binding.txtDebugHeard.visibility = android.view.View.GONE
+        binding.idleSection.visibility = View.VISIBLE
+        binding.listeningSection.visibility = View.GONE
+        binding.matchSection.visibility = View.GONE
+        binding.noMatchSection.visibility = View.GONE
+        binding.messageSection.visibility = View.GONE
+        binding.txtDebugHeard.visibility = View.GONE
 
         if (announce) {
             speak(getString(R.string.tts_idle_prompt), "IDLE_PROMPT")
@@ -323,7 +356,11 @@ class MainActivity : AppCompatActivity() {
         // which is what caused the "flash to red, then straight back to
         // idle" glitch - and only on first launch, since later contacts
         // queries are fast enough that taps can't queue up.
-        if (isBusy) return
+        Log.d(TAG, "onPressSpeak() tapped, isBusy=$isBusy, ttsReady=$ttsReady")
+        if (isBusy) {
+            Log.w(TAG, "onPressSpeak(): ignored, already busy (re-entrant/queued tap)")
+            return
+        }
         val missing = missingPermissions()
         if (missing.isNotEmpty()) {
             Log.w(TAG, "Missing permissions at time of use: $missing")
@@ -343,14 +380,17 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------------
 
     private fun showListening() {
-        binding.idleSection.visibility = android.view.View.GONE
-        binding.listeningSection.visibility = android.view.View.VISIBLE
-        binding.matchSection.visibility = android.view.View.GONE
-        binding.noMatchSection.visibility = android.view.View.GONE
-        binding.messageSection.visibility = android.view.View.GONE
-        binding.txtDebugHeard.visibility = android.view.View.VISIBLE
+        Log.d(TAG, "showListening(), ttsReady=$ttsReady")
+        binding.idleSection.visibility = View.GONE
+        binding.listeningSection.visibility = View.VISIBLE
+        binding.matchSection.visibility = View.GONE
+        binding.noMatchSection.visibility = View.GONE
+        binding.messageSection.visibility = View.GONE
+        binding.txtDebugHeard.visibility = View.VISIBLE
 
         lastPartialText = null
+        textAtLastGiveUpCheck = null
+        emptyAttemptsInARow = 0
         manualStopRequested = false
         startPulse()
         // Don't start the recognizer until the "מקשיב..." prompt has
@@ -392,13 +432,14 @@ class MainActivity : AppCompatActivity() {
      * real speech is recognized or he taps the screen to stop manually.
      */
     private fun startSpeechRecognition() {
+        Log.d(TAG, "startSpeechRecognition() attempt starting")
         val recognitionAvailable = SpeechRecognizer.isRecognitionAvailable(this)
         Log.i(TAG, "SpeechRecognizer.isRecognitionAvailable() = $recognitionAvailable")
         if (!recognitionAvailable) {
             Log.e(TAG, "Cannot start listening - no speech recognition service on this device")
             binding.txtDebugHeard.text = getString(R.string.diag_recognizer_unavailable)
             speak(getString(R.string.tts_no_speech_recognizer), "NO_RECOGNIZER") {
-                showIdle(announce = true)
+                showIdle(announce = true, reason = "recognizerUnavailable")
             }
             return
         }
@@ -419,6 +460,7 @@ class MainActivity : AppCompatActivity() {
             override fun onError(error: Int) {
                 if (!recognitionActive) return
                 recognitionActive = false
+                cancelAttemptWatchdog()
                 // Always logged, regardless of whether we're about to retry -
                 // this is the main signal for diagnosing a device where
                 // recognition never seems to start (e.g. every attempt
@@ -433,23 +475,35 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
 
-                // Not asked to stop - keep listening, no matter what.
+                if (registerEmptyAttemptAndCheckGiveUp()) {
+                    finishWithBestAvailableText(emptyList(), null)
+                    return
+                }
+
+                // Not asked to stop, and still within the patience budget - keep listening.
                 mainHandler.post { startSpeechRecognition() }
             }
 
             override fun onResults(results: Bundle?) {
                 if (!recognitionActive) return
                 recognitionActive = false
+                cancelAttemptWatchdog()
                 val candidates = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     .orEmpty()
+                Log.d(TAG, "onResults: candidates=$candidates, manualStopRequested=$manualStopRequested")
                 binding.txtDebugHeard.text = "שמעתי: " + candidates.joinToString(" / ").ifEmpty { "(כלום)" }
 
                 val stoppedManually = manualStopRequested
                 manualStopRequested = false
 
                 if (candidates.isEmpty() && !stoppedManually) {
-                    // Heard nothing usable and he didn't ask to stop - keep listening.
+                    if (registerEmptyAttemptAndCheckGiveUp()) {
+                        finishWithBestAvailableText(emptyList(), null)
+                        return
+                    }
+                    // Heard nothing usable and he didn't ask to stop, and still
+                    // within the patience budget - keep listening.
                     mainHandler.post { startSpeechRecognition() }
                     return
                 }
@@ -463,6 +517,10 @@ class MainActivity : AppCompatActivity() {
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     .orEmpty()
                 if (candidates.isNotEmpty()) {
+                    // Just record it here - whether this counts as "new
+                    // progress" (vs. stale leftover content from an earlier
+                    // attempt) is decided by registerEmptyAttemptAndCheckGiveUp()
+                    // via a before/after comparison, not here.
                     lastPartialText = candidates.first()
                     binding.txtDebugHeard.text = "שומע: " + candidates.first()
                 }
@@ -497,6 +555,39 @@ class MainActivity : AppCompatActivity() {
         // finishWithBestAvailableText).
         muteRecognizerBeep()
         recognizer.startListening(intent)
+        scheduleAttemptWatchdog()
+    }
+
+    /**
+     * Continuous rhythmic background noise (e.g. tapping) can keep the
+     * recognizer's own voice-activity detection convinced that speech is
+     * still ongoing indefinitely, since EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS
+     * needs a continuous stretch of real silence to ever fire - if the
+     * gaps between taps are shorter than that, onError/onResults may never
+     * be called at all for this attempt, and our own give-up counter (which
+     * only runs inside those callbacks) never gets a chance to act. This
+     * watchdog is the backstop: after a bounded time with no callback at
+     * all, force the current attempt to wrap up so the give-up logic (or a
+     * real result) can run.
+     */
+    private fun scheduleAttemptWatchdog() {
+        cancelAttemptWatchdog()
+        val watchdog = Runnable {
+            if (recognitionActive) {
+                Log.w(TAG, "Attempt watchdog fired after ${ATTEMPT_WATCHDOG_MS}ms with no " +
+                    "onError/onResults callback at all - likely continuous background noise " +
+                    "keeping the recognizer's own silence detection from ever concluding. " +
+                    "Forcing this attempt to finalize.")
+                speechRecognizer?.stopListening()
+            }
+        }
+        attemptWatchdogRunnable = watchdog
+        mainHandler.postDelayed(watchdog, ATTEMPT_WATCHDOG_MS)
+    }
+
+    private fun cancelAttemptWatchdog() {
+        attemptWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        attemptWatchdogRunnable = null
     }
 
     private fun muteRecognizerBeep() {
@@ -541,6 +632,7 @@ class MainActivity : AppCompatActivity() {
      * still fires normally.
      */
     private fun onManualStopListening() {
+        Log.d(TAG, "onManualStopListening() tapped, recognitionActive=$recognitionActive")
         if (!recognitionActive) return
         manualStopRequested = true
         binding.txtDebugHeard.text = "⏹ נעצר ידנית, מעבד…"
@@ -549,6 +641,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun stopListeningRecognizer() {
         recognitionActive = false
+        cancelAttemptWatchdog()
         speechRecognizer?.let {
             it.setRecognitionListener(null)
             it.cancel()
@@ -576,6 +669,53 @@ class MainActivity : AppCompatActivity() {
         // Below this confidence, the recognizer itself considers the
         // transcription unreliable - treat it as noise, not a real attempt.
         const val MIN_CONFIDENCE = 0.35f
+
+        // How many consecutive listening attempts are allowed to come back
+        // with absolutely nothing (not even a partial transcript) before we
+        // give up. Continuous background noise never reads as "silence" to
+        // the recognizer, so without this it would restart forever and
+        // never stop on its own. Any real content - even a rough partial -
+        // resets this back to zero, so this only ever cuts off a run that's
+        // producing nothing at all, never a genuine in-progress attempt.
+        const val MAX_EMPTY_ATTEMPTS = 3
+
+        // Backstop for a single attempt that never gets an onError/onResults
+        // callback at all (continuous background noise can do this - see
+        // scheduleAttemptWatchdog()).
+        const val ATTEMPT_WATCHDOG_MS = 8000L
+    }
+
+    /**
+     * Call when a listening attempt is about to be retried. Returns true if
+     * we've now had MAX_EMPTY_ATTEMPTS in a row with no NEW content added,
+     * meaning the caller should give up instead of retrying again.
+     *
+     * Deliberately compares against what lastPartialText was at the *last*
+     * check, not just whether it's non-blank right now - lastPartialText
+     * persists for the whole turn once anything is captured, so checking
+     * "is there any content" would stay patient forever after hearing just
+     * one real word even if background noise then loops with nothing new
+     * ever being added on top of it. This was a real bug: it heard "אמא"
+     * once, then tapping noise on a desk kept it going indefinitely
+     * afterward since lastPartialText was never blank again.
+     */
+    private fun registerEmptyAttemptAndCheckGiveUp(): Boolean {
+        val current = lastPartialText
+        val gotNewContent = !current.isNullOrBlank() && current != textAtLastGiveUpCheck
+        textAtLastGiveUpCheck = current
+
+        if (gotNewContent) {
+            emptyAttemptsInARow = 0
+            return false
+        }
+
+        emptyAttemptsInARow++
+        Log.d(TAG, "No new content this attempt (still '$current'), emptyAttemptsInARow=$emptyAttemptsInARow/$MAX_EMPTY_ATTEMPTS")
+        if (emptyAttemptsInARow >= MAX_EMPTY_ATTEMPTS) {
+            Log.w(TAG, "Giving up after $emptyAttemptsInARow attempts with no new content - likely just background noise")
+            return true
+        }
+        return false
     }
 
     /**
@@ -632,25 +772,32 @@ class MainActivity : AppCompatActivity() {
         stopPulse()
         pendingContact = contact
 
-        binding.idleSection.visibility = android.view.View.GONE
-        binding.listeningSection.visibility = android.view.View.GONE
-        binding.matchSection.visibility = android.view.View.VISIBLE
-        binding.noMatchSection.visibility = android.view.View.GONE
-        binding.messageSection.visibility = android.view.View.GONE
+        binding.idleSection.visibility = View.GONE
+        binding.listeningSection.visibility = View.GONE
+        binding.matchSection.visibility = View.VISIBLE
+        binding.noMatchSection.visibility = View.GONE
+        binding.messageSection.visibility = View.GONE
+        binding.txtDebugHeard.visibility = View.GONE
 
-        binding.txtMatchLabel.visibility = android.view.View.VISIBLE
-        binding.choicesRow.visibility = android.view.View.VISIBLE
+        binding.txtMatchLabel.visibility = View.VISIBLE
+        binding.choicesRow.visibility = View.VISIBLE
         binding.txtMatchName.text = contact.name
         binding.matchSection.contentDescription =
             getString(R.string.desc_match_screen) + ": " + contact.name
 
-        speak(getString(R.string.tts_match_found, contact.name), "MATCH_FOUND")
+        // Don't start listening until the "מצאתי את..." prompt finishes -
+        // same reasoning as the name-listening screen: starting the mic
+        // while our own TTS is still playing lets it pick up our own voice.
+        speak(getString(R.string.tts_match_found, contact.name), "MATCH_FOUND") {
+            startConfirmListening()
+        }
     }
 
     private fun onConfirmYes() {
         val contact = pendingContact ?: return
-        binding.choicesRow.visibility = android.view.View.GONE
-        binding.txtMatchLabel.visibility = android.view.View.GONE
+        stopConfirmListening()
+        binding.choicesRow.visibility = View.GONE
+        binding.txtMatchLabel.visibility = View.GONE
         binding.txtMatchName.text = getString(R.string.calling_text)
 
         speak(getString(R.string.tts_calling), "CALLING") {
@@ -659,7 +806,128 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onConfirmNo() {
+        stopConfirmListening()
         showMessage(getString(R.string.tts_cancelled), displayOverride = getString(R.string.cancelled_text))
+    }
+
+    /**
+     * Voice alternative to tapping ✓/✗ on the confirm screen: listens for
+     * the words "כן" or "לא" and triggers the exact same action as tapping
+     * the matching button. Deliberately never "gives up" on background
+     * noise the way the name-listening screen does - there's no safe
+     * fallback action to auto-trigger here (unlike falling back to a
+     * partial name search), so an unclear/empty result just tries again.
+     * The buttons remain tappable the whole time as the manual escape.
+     */
+    private fun startConfirmListening() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            Log.w(TAG, "startConfirmListening(): recognizer unavailable - voice confirm disabled, buttons still work")
+            return
+        }
+        Log.d(TAG, "startConfirmListening() attempt starting")
+        stopConfirmListening()
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+        confirmRecognizer = recognizer
+        confirmRecognitionActive = true
+
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+
+            override fun onError(error: Int) {
+                if (!confirmRecognitionActive) return
+                confirmRecognitionActive = false
+                cancelConfirmAttemptWatchdog()
+                Log.d(TAG, "confirm listening error: ${errorName(error)} (code $error) - retrying")
+                mainHandler.post { startConfirmListening() }
+            }
+
+            override fun onResults(results: Bundle?) {
+                if (!confirmRecognitionActive) return
+                confirmRecognitionActive = false
+                cancelConfirmAttemptWatchdog()
+                val candidates = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    .orEmpty()
+                Log.d(TAG, "confirm listening results: $candidates")
+                when (detectYesNo(candidates)) {
+                    YesNo.YES -> {
+                        Log.i(TAG, "Voice confirm: כן detected -> same as tapping ✓")
+                        onConfirmYes()
+                    }
+                    YesNo.NO -> {
+                        Log.i(TAG, "Voice confirm: לא detected -> same as tapping ✗")
+                        onConfirmNo()
+                    }
+                    YesNo.UNCLEAR -> mainHandler.post { startConfirmListening() }
+                }
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "he-IL")
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+        }
+
+        muteRecognizerBeep()
+        recognizer.startListening(intent)
+        scheduleConfirmAttemptWatchdog()
+    }
+
+    private fun stopConfirmListening() {
+        confirmRecognitionActive = false
+        cancelConfirmAttemptWatchdog()
+        confirmRecognizer?.let {
+            it.setRecognitionListener(null)
+            it.cancel()
+            it.destroy()
+        }
+        confirmRecognizer = null
+        unmuteRecognizerBeep()
+    }
+
+    // Same reasoning as the name-listening watchdog: continuous background
+    // noise can keep the recognizer's own silence detection from ever
+    // concluding an attempt at all, so onError/onResults might never fire
+    // without this backstop.
+    private fun scheduleConfirmAttemptWatchdog() {
+        cancelConfirmAttemptWatchdog()
+        val watchdog = Runnable {
+            if (confirmRecognitionActive) {
+                Log.w(TAG, "Confirm-listening attempt watchdog fired after ${ATTEMPT_WATCHDOG_MS}ms - forcing finalize")
+                confirmRecognizer?.stopListening()
+            }
+        }
+        confirmAttemptWatchdogRunnable = watchdog
+        mainHandler.postDelayed(watchdog, ATTEMPT_WATCHDOG_MS)
+    }
+
+    private fun cancelConfirmAttemptWatchdog() {
+        confirmAttemptWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        confirmAttemptWatchdogRunnable = null
+    }
+
+    private enum class YesNo { YES, NO, UNCLEAR }
+
+    private fun detectYesNo(candidates: List<String>): YesNo {
+        val yesNorm = FuzzyMatcher.normalize("כן")
+        val noNorm = FuzzyMatcher.normalize("לא")
+        for (candidate in candidates) {
+            for (word in candidate.trim().split(Regex("\\s+"))) {
+                val norm = FuzzyMatcher.normalize(word)
+                if (norm == yesNorm) return YesNo.YES
+                if (norm == noNorm) return YesNo.NO
+            }
+        }
+        return YesNo.UNCLEAR
     }
 
     private fun placeCall(contact: Contact) {
@@ -681,7 +949,7 @@ class MainActivity : AppCompatActivity() {
             Log.e(TAG, "ACTION_CALL threw SecurityException, falling back to ACTION_DIAL", e)
             startActivity(Intent(Intent.ACTION_DIAL, phoneUri))
         }
-        showIdle(announce = false)
+        showIdle(announce = false, reason = "callPlaced")
     }
 
     // ---------------------------------------------------------------------
@@ -691,18 +959,19 @@ class MainActivity : AppCompatActivity() {
     private fun showNoMatch(heardText: String) {
         stopPulse()
 
-        binding.idleSection.visibility = android.view.View.GONE
-        binding.listeningSection.visibility = android.view.View.GONE
-        binding.matchSection.visibility = android.view.View.GONE
-        binding.noMatchSection.visibility = android.view.View.VISIBLE
-        binding.messageSection.visibility = android.view.View.GONE
+        binding.idleSection.visibility = View.GONE
+        binding.listeningSection.visibility = View.GONE
+        binding.matchSection.visibility = View.GONE
+        binding.noMatchSection.visibility = View.VISIBLE
+        binding.messageSection.visibility = View.GONE
+        binding.txtDebugHeard.visibility = View.GONE
 
         binding.txtHeard.text = heardText
         binding.noMatchSection.contentDescription =
             getString(R.string.desc_no_match_screen) + ": " + heardText
 
         speak(getString(R.string.tts_no_match, heardText), "NO_MATCH") {
-            showIdle(announce = true)
+            showIdle(announce = true, reason = "noMatchResolved")
         }
     }
 
@@ -714,16 +983,17 @@ class MainActivity : AppCompatActivity() {
         stopPulse()
         stopListeningRecognizer()
 
-        binding.idleSection.visibility = android.view.View.GONE
-        binding.listeningSection.visibility = android.view.View.GONE
-        binding.matchSection.visibility = android.view.View.GONE
-        binding.noMatchSection.visibility = android.view.View.GONE
-        binding.messageSection.visibility = android.view.View.VISIBLE
+        binding.idleSection.visibility = View.GONE
+        binding.listeningSection.visibility = View.GONE
+        binding.matchSection.visibility = View.GONE
+        binding.noMatchSection.visibility = View.GONE
+        binding.messageSection.visibility = View.VISIBLE
+        binding.txtDebugHeard.visibility = View.GONE
 
         binding.txtMessage.text = displayOverride ?: ttsText
 
         speak(ttsText, "MESSAGE") {
-            showIdle(announce = true)
+            showIdle(announce = true, reason = "messageResolved(${displayOverride ?: ttsText})")
         }
     }
 
@@ -738,11 +1008,12 @@ class MainActivity : AppCompatActivity() {
         // idle state instead of leaving a stale non-idle screen with a now-
         // dead recognizer for when he comes back - which would otherwise
         // also leave isBusy stuck true, blocking the button permanently.
-        showIdle(announce = false)
+        showIdle(announce = false, reason = "onPause")
     }
 
     override fun onDestroy() {
         stopListeningRecognizer()
+        stopConfirmListening()
         tts.stop()
         tts.shutdown()
         super.onDestroy()
