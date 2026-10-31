@@ -9,35 +9,121 @@
     tools:context=".MainActivity">
 
     <!-- ============ IDLE ============ -->
+    <!--
+        idleTopArea + idleMissedCallsArea split vertically via LinearLayout
+        weights. When idleMissedCallsArea is GONE (no missed calls), a GONE
+        weighted child contributes nothing to the weight sum, so idleTopArea
+        alone fills 100% of the height - pixel-identical to the pre-missed-
+        calls layout. When both are visible, each gets 50%.
+    -->
     <androidx.constraintlayout.widget.ConstraintLayout
         android:id="@+id/idleSection"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@color/bg_idle"
         android:clickable="true"
         android:focusable="true"
         android:contentDescription="@string/desc_idle_screen">
 
-        <TextView
-            android:id="@+id/btnPressSpeak"
-            android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:background="@drawable/bg_press_speak_button"
-            android:foreground="?android:attr/selectableItemBackground"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:text="@string/idle_button_text"
-            android:textColor="@color/button_idle_text"
-            android:textSize="40sp"
-            android:textStyle="bold"
-            android:contentDescription="@string/desc_idle_button"
-            app:layout_constraintWidth_percent="0.75"
-            app:layout_constraintHeight_percent="0.5"
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
             app:layout_constraintTop_toTopOf="parent"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintEnd_toEndOf="parent" />
+            app:layout_constraintEnd_toEndOf="parent">
+
+            <androidx.constraintlayout.widget.ConstraintLayout
+                android:id="@+id/idleTopArea"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:background="@color/bg_idle">
+
+                <TextView
+                    android:id="@+id/btnPressSpeak"
+                    android:layout_width="0dp"
+                    android:layout_height="0dp"
+                    android:background="@drawable/bg_press_speak_button"
+                    android:foreground="?android:attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="@string/idle_button_text"
+                    android:textColor="@color/button_idle_text"
+                    android:textSize="40sp"
+                    android:textStyle="bold"
+                    android:contentDescription="@string/desc_idle_button"
+                    app:layout_constraintWidth_percent="0.75"
+                    app:layout_constraintHeight_percent="0.5"
+                    app:layout_constraintTop_toTopOf="parent"
+                    app:layout_constraintBottom_toBottomOf="parent"
+                    app:layout_constraintStart_toStartOf="parent"
+                    app:layout_constraintEnd_toEndOf="parent" />
+
+            </androidx.constraintlayout.widget.ConstraintLayout>
+
+            <!-- Blue is reserved for missed calls only. Hidden entirely
+                 (and idleTopArea above then fills the whole screen) unless
+                 there is at least one missed-call card. -->
+            <androidx.constraintlayout.widget.ConstraintLayout
+                android:id="@+id/idleMissedCallsArea"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:background="@color/bg_missed_calls"
+                android:visibility="gone"
+                android:clickable="true"
+                android:focusable="true"
+                android:contentDescription="@string/desc_missed_calls_button">
+
+                <TextView
+                    android:id="@+id/txtMissedCallsIcon"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/missed_call_symbol"
+                    android:textSize="48sp"
+                    android:importantForAccessibility="no"
+                    app:layout_constraintTop_toTopOf="parent"
+                    app:layout_constraintBottom_toTopOf="@id/txtMissedCallsLabel"
+                    app:layout_constraintStart_toStartOf="parent"
+                    app:layout_constraintEnd_toEndOf="parent"
+                    app:layout_constraintVertical_chainStyle="packed" />
+
+                <TextView
+                    android:id="@+id/txtMissedCallsLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/missed_calls_label"
+                    android:textColor="@color/missed_calls_text"
+                    android:textSize="32sp"
+                    android:textStyle="bold"
+                    android:importantForAccessibility="no"
+                    app:layout_constraintTop_toBottomOf="@id/txtMissedCallsIcon"
+                    app:layout_constraintBottom_toTopOf="@id/txtMissedCallsCount"
+                    app:layout_constraintStart_toStartOf="parent"
+                    app:layout_constraintEnd_toEndOf="parent" />
+
+                <TextView
+                    android:id="@+id/txtMissedCallsCount"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text=""
+                    android:textColor="@color/missed_calls_text"
+                    android:textSize="40sp"
+                    android:textStyle="bold"
+                    android:importantForAccessibility="no"
+                    app:layout_constraintTop_toBottomOf="@id/txtMissedCallsLabel"
+                    app:layout_constraintBottom_toBottomOf="parent"
+                    app:layout_constraintStart_toStartOf="parent"
+                    app:layout_constraintEnd_toEndOf="parent"
+                    tools:text="2" />
+
+            </androidx.constraintlayout.widget.ConstraintLayout>
+
+        </LinearLayout>
 
     </androidx.constraintlayout.widget.ConstraintLayout>
 
@@ -272,6 +358,136 @@
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
             tools:text="בוטל" />
+
+    </androidx.constraintlayout.widget.ConstraintLayout>
+
+    <!-- ============ MISSED CALL CARD ============ -->
+    <!-- Modeled on matchSection: same center-name / choices-row layout and
+         the same green ✓ / red ✗ circles, just blue and with an extra
+         sub-line for the call time / count. -->
+    <androidx.constraintlayout.widget.ConstraintLayout
+        android:id="@+id/missedCardSection"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/bg_missed_calls"
+        android:visibility="gone"
+        android:paddingTop="60dp"
+        android:paddingBottom="60dp"
+        android:paddingStart="24dp"
+        android:paddingEnd="24dp"
+        android:contentDescription="@string/desc_missed_call_card">
+
+        <TextView
+            android:id="@+id/txtMissedCardName"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:gravity="center"
+            android:text=""
+            android:textColor="@color/missed_calls_text"
+            android:textSize="56sp"
+            android:textStyle="bold"
+            app:layout_constraintTop_toTopOf="parent"
+            app:layout_constraintBottom_toTopOf="@id/txtMissedCardSub"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            tools:text="דני קוגן" />
+
+        <TextView
+            android:id="@+id/txtMissedCardSub"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:gravity="center"
+            android:text=""
+            android:textColor="@color/missed_calls_text"
+            android:textSize="32sp"
+            android:textStyle="bold"
+            app:layout_constraintTop_toBottomOf="@id/txtMissedCardName"
+            app:layout_constraintBottom_toTopOf="@id/missedCardChoicesRow"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            tools:text="היום בשעה 14:20" />
+
+        <LinearLayout
+            android:id="@+id/missedCardChoicesRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:baselineAligned="false"
+            android:weightSum="2"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintEnd_toEndOf="parent">
+
+            <LinearLayout
+                android:id="@+id/btnMissedCardYes"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:gravity="center"
+                android:clickable="true"
+                android:focusable="true"
+                android:background="?android:attr/selectableItemBackground"
+                android:contentDescription="@string/desc_btn_yes">
+
+                <TextView
+                    android:layout_width="130dp"
+                    android:layout_height="130dp"
+                    android:background="@drawable/circle_yes"
+                    android:gravity="center"
+                    android:text="@string/checkmark_symbol"
+                    android:textColor="@color/circle_yes_accent"
+                    android:textSize="60sp"
+                    android:textStyle="bold"
+                    android:importantForAccessibility="no" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="@string/yes_label"
+                    android:textColor="@color/missed_calls_text"
+                    android:textSize="26sp"
+                    android:textStyle="bold"
+                    android:importantForAccessibility="no" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/btnMissedCardNo"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:gravity="center"
+                android:clickable="true"
+                android:focusable="true"
+                android:background="?android:attr/selectableItemBackground"
+                android:contentDescription="@string/desc_btn_no">
+
+                <TextView
+                    android:layout_width="130dp"
+                    android:layout_height="130dp"
+                    android:background="@drawable/circle_no"
+                    android:gravity="center"
+                    android:text="@string/x_symbol"
+                    android:textColor="@color/circle_no_accent"
+                    android:textSize="60sp"
+                    android:textStyle="bold"
+                    android:importantForAccessibility="no" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="@string/no_label"
+                    android:textColor="@color/missed_calls_text"
+                    android:textSize="26sp"
+                    android:textStyle="bold"
+                    android:importantForAccessibility="no" />
+            </LinearLayout>
+
+        </LinearLayout>
 
     </androidx.constraintlayout.widget.ConstraintLayout>
 

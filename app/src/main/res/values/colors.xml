@@ -32,4 +32,14 @@
 
     <!-- MESSAGE screen (cancelled / timeout) -->
     <color name="bg_message">#000000</color>
+
+    <!-- MISSED CALLS — blue is reserved for this feature only (button on the
+         idle screen, the full-screen card, and the widget/app icon tint).
+         Kept light on purpose for maximum contrast against black - may
+         change again after testing with the user, which is why it's
+         isolated here. Panel text sitting on this background uses
+         missed_calls_text (black), not white, since white doesn't read on
+         a light background - same reasoning as button_idle_text on yellow. -->
+    <color name="bg_missed_calls">#4FC3F7</color>
+    <color name="missed_calls_text">#000000</color>
 </resources>

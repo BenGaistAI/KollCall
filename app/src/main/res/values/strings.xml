@@ -11,10 +11,12 @@
 
     <!-- Idle screen -->
     <string name="idle_button_text">לחץ\nודבר</string>
+    <string name="idle_button_text_with_mic">🎤\nלחץ\nודבר</string>
 
     <!-- Home screen widget -->
     <string name="widget_description">לחץ ודבר - פותח את האפליקציה</string>
     <string name="tts_idle_prompt">לחץ על הכפתור ותגיד למי להתקשר</string>
+    <string name="tts_idle_prompt_with_missed">לחץ על הכפתור הצהוב ותגיד למי להתקשר, או לחץ על הכפתור הכחול כדי לשמוע מי התקשר אליך.</string>
     <string name="desc_idle_screen">מסך ראשי, לחץ בכל מקום כדי להתחיל להקשיב</string>
     <string name="desc_idle_button">כפתור לחץ ודבר, הקש כדי להתחיל להקשיב</string>
 
@@ -42,6 +44,30 @@
     <string name="tts_calling">מתקשר</string>
     <string name="cancelled_text">בוטל</string>
     <string name="tts_cancelled">בוטל</string>
+
+    <!-- Call failed (permission denied or the call couldn't be placed) -->
+    <string name="call_failed_text">השיחה נכשלה</string>
+    <string name="tts_call_failed">מצטער, לא הצלחתי להתקשר</string>
+
+    <!--
+        Missed calls. Isolated here (and in com.example.kollcall.missedcalls)
+        so the whole feature can be dropped for a Google Play build, which
+        restricts call log access.
+    -->
+    <string name="missed_call_symbol">📲</string>
+    <string name="missed_calls_label">שיחות שלא נענו</string>
+    <string name="desc_missed_calls_button">כפתור שיחות שלא נענו, הקש כדי לשמוע מי התקשר אליך</string>
+    <string name="unknown_number_label">מספר לא מוכר</string>
+    <string name="missed_calls_count_suffix">%1$d שיחות</string>
+
+    <!-- Spoken when a card is shown; gender-neutral (no contact gender is known) -->
+    <string name="tts_missed_call_single">שיחה שלא נענתה מ%1$s, %2$s. להתקשר בחזרה?</string>
+    <string name="tts_missed_call_multi">%1$d שיחות שלא נענו מ%2$s, האחרונה %3$s. להתקשר בחזרה?</string>
+    <string name="tts_unknown_number_prefix">המספר הוא</string>
+
+    <string name="desc_missed_call_card">כרטיס שיחה שלא נענתה, אשר או בטל</string>
+    <string name="no_more_missed_calls_text">אין עוד שיחות שלא נענו</string>
+    <string name="tts_no_more_missed_calls">אין עוד שיחות שלא נענו</string>
 
     <!-- No match -->
     <string name="no_match_label">לא מצאתי איש קשר בשם:</string>

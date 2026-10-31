@@ -19,13 +19,20 @@ import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import android.view.View
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isVisible
 import com.example.kollcall.databinding.ActivityMainBinding
+import com.example.kollcall.missedcalls.CallTimeFormatter
+import com.example.kollcall.missedcalls.MissedCallGroup
+import com.example.kollcall.missedcalls.MissedCallsPrefs
+import com.example.kollcall.missedcalls.MissedCallsRepository
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -59,6 +66,12 @@ class MainActivity : AppCompatActivity() {
     private var mutedAudioStreams: List<Int> = emptyList()
     private val ttsCallbacks = HashMap<String, () -> Unit>()
 
+    // Missed calls (see com.example.kollcall.missedcalls) - isolated state,
+    // refreshed every onResume. missedCardIndex only matters while
+    // missedCardSection is on screen.
+    private var missedCallGroups: List<MissedCallGroup> = emptyList()
+    private var missedCardIndex = 0
+
     private val requiredPermissions = arrayOf(
         Manifest.permission.RECORD_AUDIO,
         Manifest.permission.READ_CONTACTS,
@@ -77,6 +90,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // READ_CALL_LOG is requested separately from requiredPermissions above
+    // and deliberately never speaks an error on denial - per the brief, a
+    // denied missed-calls permission must leave the app behaving exactly as
+    // it did before this feature existed.
+    private val missedCallsPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        Log.d(TAG, "READ_CALL_LOG permission result: $granted")
+        refreshMissedCalls()
+    }
+
+    // Enabled only while missedCardSection is visible - returns to idle
+    // without marking the current card handled.
+    private val missedCardBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            showIdle(announce = false, reason = "missedCardBack")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d(TAG, "onCreate()")
@@ -85,13 +117,17 @@ class MainActivity : AppCompatActivity() {
 
         logStartupDiagnostics()
         initTts()
-
         if (hasAllPermissions()) {
             loadContacts()
         } else {
             Log.d(TAG, "Missing permissions at launch, requesting: ${missingPermissions()}")
             permissionLauncher.launch(requiredPermissions)
         }
+
+        if (!MissedCallsRepository.hasPermission(this)) {
+            missedCallsPermissionLauncher.launch(Manifest.permission.READ_CALL_LOG)
+        }
+        onBackPressedDispatcher.addCallback(this, missedCardBackCallback)
 
         // Targeting SDK 35+ forces edge-to-edge layout, so the debug bar
         // would otherwise render underneath the status bar icons. Push it
@@ -113,6 +149,14 @@ class MainActivity : AppCompatActivity() {
         binding.listeningSection.setOnClickListener { onManualStopListening() }
         binding.btnYes.setOnClickListener { onConfirmYes() }
         binding.btnNo.setOnClickListener { onConfirmNo() }
+        binding.idleMissedCallsArea.setOnClickListener { onMissedCallsButtonTapped() }
+        binding.btnMissedCardYes.setOnClickListener { onMissedCardYes() }
+        binding.btnMissedCardNo.setOnClickListener { onMissedCardNo() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshMissedCalls()
     }
 
     // ---------------------------------------------------------------------
@@ -337,10 +381,18 @@ class MainActivity : AppCompatActivity() {
         binding.matchSection.visibility = View.GONE
         binding.noMatchSection.visibility = View.GONE
         binding.messageSection.visibility = View.GONE
+        binding.missedCardSection.visibility = View.GONE
         binding.txtDebugHeard.visibility = View.GONE
+        missedCardBackCallback.isEnabled = false
+        applyIdleMissedCallsVisual()
 
         if (announce) {
-            speak(getString(R.string.tts_idle_prompt), "IDLE_PROMPT")
+            val prompt = if (missedCallGroups.isNotEmpty()) {
+                R.string.tts_idle_prompt_with_missed
+            } else {
+                R.string.tts_idle_prompt
+            }
+            speak(getString(prompt), "IDLE_PROMPT")
         }
     }
 
@@ -386,6 +438,7 @@ class MainActivity : AppCompatActivity() {
         binding.matchSection.visibility = View.GONE
         binding.noMatchSection.visibility = View.GONE
         binding.messageSection.visibility = View.GONE
+        binding.missedCardSection.visibility = View.GONE
         binding.txtDebugHeard.visibility = View.VISIBLE
 
         lastPartialText = null
@@ -777,6 +830,7 @@ class MainActivity : AppCompatActivity() {
         binding.matchSection.visibility = View.VISIBLE
         binding.noMatchSection.visibility = View.GONE
         binding.messageSection.visibility = View.GONE
+        binding.missedCardSection.visibility = View.GONE
         binding.txtDebugHeard.visibility = View.GONE
 
         binding.txtMatchLabel.visibility = View.VISIBLE
@@ -930,6 +984,14 @@ class MainActivity : AppCompatActivity() {
         return YesNo.UNCLEAR
     }
 
+    /**
+     * Only a successful ACTION_CALL closes the app (finishAndRemoveTask) -
+     * he then lands on the phone's home screen once the call ends instead
+     * of back on KollCall. A permission problem or a thrown SecurityException
+     * is a real failure, not something to silently paper over with
+     * ACTION_DIAL: it's reported the same way other failures are (spoken +
+     * shown via showMessage), and the app stays open.
+     */
     private fun placeCall(contact: Contact) {
         // Checked fresh here (not cached) in case CALL_PHONE was revoked
         // after launch, e.g. via system settings.
@@ -937,19 +999,28 @@ class MainActivity : AppCompatActivity() {
             this, Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasCallPermission) {
-            Log.w(TAG, "CALL_PHONE not granted at call time - falling back to ACTION_DIAL")
+            Log.w(TAG, "CALL_PHONE not granted at call time - cannot place call")
+            showMessage(getString(R.string.tts_call_failed), displayOverride = getString(R.string.call_failed_text))
+            return
         }
 
-        val action = if (hasCallPermission) Intent.ACTION_CALL else Intent.ACTION_DIAL
         val phoneUri = ("tel:" + contact.phoneNumber).toUri()
-        val intent = Intent(action, phoneUri)
+        // FLAG_ACTIVITY_NEW_TASK forces the system call UI into its own task.
+        // Without it, on devices where the dialer activity isn't declared
+        // singleTask, it lands on top of OUR task's back stack instead - so
+        // finishAndRemoveTask() below would tear down that just-launched call
+        // activity along with ours, killing the call before it connects.
+        val intent = Intent(Intent.ACTION_CALL, phoneUri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         try {
             startActivity(intent)
         } catch (e: SecurityException) {
-            Log.e(TAG, "ACTION_CALL threw SecurityException, falling back to ACTION_DIAL", e)
-            startActivity(Intent(Intent.ACTION_DIAL, phoneUri))
+            Log.e(TAG, "ACTION_CALL threw SecurityException", e)
+            showMessage(getString(R.string.tts_call_failed), displayOverride = getString(R.string.call_failed_text))
+            return
         }
-        showIdle(announce = false, reason = "callPlaced")
+        finishAndRemoveTask()
     }
 
     // ---------------------------------------------------------------------
@@ -964,6 +1035,7 @@ class MainActivity : AppCompatActivity() {
         binding.matchSection.visibility = View.GONE
         binding.noMatchSection.visibility = View.VISIBLE
         binding.messageSection.visibility = View.GONE
+        binding.missedCardSection.visibility = View.GONE
         binding.txtDebugHeard.visibility = View.GONE
 
         binding.txtHeard.text = heardText
@@ -988,6 +1060,7 @@ class MainActivity : AppCompatActivity() {
         binding.matchSection.visibility = View.GONE
         binding.noMatchSection.visibility = View.GONE
         binding.messageSection.visibility = View.VISIBLE
+        binding.missedCardSection.visibility = View.GONE
         binding.txtDebugHeard.visibility = View.GONE
 
         binding.txtMessage.text = displayOverride ?: ttsText
@@ -995,6 +1068,141 @@ class MainActivity : AppCompatActivity() {
         speak(ttsText, "MESSAGE") {
             showIdle(announce = true, reason = "messageResolved(${displayOverride ?: ttsText})")
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // State: Missed calls
+    // ---------------------------------------------------------------------
+
+    /**
+     * Re-queries the missed-call groups (cheap: a 7-day-bounded CallLog
+     * query) and, if the idle screen is the one currently on screen,
+     * refreshes its yellow/blue split to match. Called on every onResume
+     * per the brief, and once the READ_CALL_LOG permission result comes in.
+     */
+    private fun refreshMissedCalls() {
+        missedCallGroups = MissedCallsRepository.loadMissedCallGroups(this)
+        missedCardIndex = 0
+        if (binding.idleSection.isVisible) {
+            applyIdleMissedCallsVisual()
+        }
+    }
+
+    /**
+     * Zero cards: idle looks and sounds exactly as it did before this
+     * feature existed (yellow button centered on black, 75%/50%). One or
+     * more: split yellow/blue halves - the button is widened to fill its
+     * entire half edge-to-edge (and idleTopArea's backdrop is switched to
+     * the same yellow) so no black shows behind it next to the blue half.
+     */
+    private fun applyIdleMissedCallsVisual() {
+        val hasMissed = missedCallGroups.isNotEmpty()
+        binding.idleMissedCallsArea.visibility = if (hasMissed) View.VISIBLE else View.GONE
+        binding.btnPressSpeak.text = getString(
+            if (hasMissed) R.string.idle_button_text_with_mic else R.string.idle_button_text
+        )
+        if (hasMissed) {
+            binding.txtMissedCallsCount.text = missedCallGroups.size.toString()
+        }
+
+        binding.idleTopArea.setBackgroundColor(
+            ContextCompat.getColor(this, if (hasMissed) R.color.button_idle_bg else R.color.bg_idle)
+        )
+        val params = binding.btnPressSpeak.layoutParams as ConstraintLayout.LayoutParams
+        val percent = if (hasMissed) 1f else 0.75f
+        val heightPercent = if (hasMissed) 1f else 0.5f
+        if (params.matchConstraintPercentWidth != percent || params.matchConstraintPercentHeight != heightPercent) {
+            params.matchConstraintPercentWidth = percent
+            params.matchConstraintPercentHeight = heightPercent
+            binding.btnPressSpeak.layoutParams = params
+        }
+    }
+
+    private fun onMissedCallsButtonTapped() {
+        if (missedCallGroups.isEmpty()) return
+        missedCardIndex = 0
+        showMissedCard()
+    }
+
+    private fun showMissedCard() {
+        val group = missedCallGroups.getOrNull(missedCardIndex)
+        if (group == null) {
+            missedCallGroups = emptyList()
+            showMessage(
+                getString(R.string.tts_no_more_missed_calls),
+                displayOverride = getString(R.string.no_more_missed_calls_text)
+            )
+            return
+        }
+
+        stopPulse()
+        binding.idleSection.visibility = View.GONE
+        binding.listeningSection.visibility = View.GONE
+        binding.matchSection.visibility = View.GONE
+        binding.noMatchSection.visibility = View.GONE
+        binding.messageSection.visibility = View.GONE
+        binding.missedCardSection.visibility = View.VISIBLE
+        binding.txtDebugHeard.visibility = View.GONE
+        missedCardBackCallback.isEnabled = true
+
+        val isUnknown = group.contactName == null
+        val displayName = group.contactName ?: getString(R.string.unknown_number_label)
+        val now = System.currentTimeMillis()
+        val timeText = CallTimeFormatter.formatRelativeTime(now, group.mostRecentMillis)
+
+        // Visual card: "when" (absolute day + clock time) right under the
+        // name, then "how long ago" under that - two distinct lines, unlike
+        // the single spoken sentence below which picks just one phrasing.
+        val whenText = CallTimeFormatter.formatAbsoluteDayTime(now, group.mostRecentMillis)
+        val agoText = CallTimeFormatter.formatElapsedDuration(now, group.mostRecentMillis)
+        binding.txtMissedCardName.text = displayName
+        binding.txtMissedCardSub.text = buildString {
+            append(whenText)
+            append('\n')
+            append(agoText)
+            if (group.count > 1) {
+                append('\n')
+                append(getString(R.string.missed_calls_count_suffix, group.count))
+            }
+        }
+        binding.missedCardSection.contentDescription =
+            getString(R.string.desc_missed_call_card) + ": " + displayName
+
+        val sentence = if (group.count == 1) {
+            getString(R.string.tts_missed_call_single, displayName, timeText)
+        } else {
+            getString(R.string.tts_missed_call_multi, group.count, displayName, timeText)
+        }
+        val utterance = if (isUnknown) {
+            sentence + " " + getString(R.string.tts_unknown_number_prefix) + " " +
+                CallTimeFormatter.formatDigitsSpeech(group.phoneNumber)
+        } else {
+            sentence
+        }
+        speak(utterance, "MISSED_CARD")
+    }
+
+    private fun onMissedCardYes() {
+        val group = missedCallGroups.getOrNull(missedCardIndex) ?: return
+        MissedCallsPrefs.markHandled(this, group.calls, MissedCallsRepository.LOOKBACK_MILLIS)
+
+        binding.txtMissedCardSub.text = ""
+        binding.txtMissedCardName.text = getString(R.string.calling_text)
+
+        val contact = Contact(
+            name = group.contactName ?: getString(R.string.unknown_number_label),
+            phoneNumber = group.phoneNumber
+        )
+        speak(getString(R.string.tts_calling), "CALLING") {
+            placeCall(contact)
+        }
+    }
+
+    private fun onMissedCardNo() {
+        val group = missedCallGroups.getOrNull(missedCardIndex) ?: return
+        MissedCallsPrefs.markHandled(this, group.calls, MissedCallsRepository.LOOKBACK_MILLIS)
+        missedCardIndex++
+        showMissedCard()
     }
 
     // ---------------------------------------------------------------------
